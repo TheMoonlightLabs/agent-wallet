@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { loadOrCreateWallets } from "/workspace/agent-wallet/lib/keystore.mjs";
-import { signEip1559Tx } from "/workspace/agent-wallet/lib/evm.mjs";
-import { buildSignedSolanaTransfer } from "/workspace/agent-wallet/lib/solana.mjs";
+import { signEip1559Tx, encodeErc20Transfer, encodeDaoCastVote } from "/workspace/agent-wallet/lib/evm.mjs";
+import { buildSignedSolanaTransfer, buildSignedSplTransfer, SOLA_DEVNET_MINT, SOLA_DECIMALS } from "/workspace/agent-wallet/lib/solana.mjs";
 
 export default function (pi) {
   pi.registerTool({
@@ -96,6 +96,76 @@ export default function (pi) {
               {
                 ok: true,
                 from: w.solanaAddress,
+                signatureBase58: signed.signatureBase58,
+                txBase64: signed.txBase64,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+        details: {},
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "wallet_encode_dao_calldata",
+    label: "Encode ERC-20 / DAO Calldata",
+    description: "Zero-dependency EVM ABI calldata encoder for ERC-20 transfer(address,uint256) or DAO castVote(uint256,bool). Pass the returned hex string as 'data' to wallet_sign_eip1559.",
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("erc20_transfer"), Type.Literal("dao_cast_vote")]),
+      to: Type.Optional(Type.String({ description: "Recipient 0x address (for erc20_transfer)" })),
+      amountWei: Type.Optional(Type.String({ description: "Token amount in base units (for erc20_transfer)" })),
+      proposalId: Type.Optional(Type.Number({ description: "DAO proposal ID (for dao_cast_vote)" })),
+      support: Type.Optional(Type.Boolean({ description: "Vote support true/false (for dao_cast_vote)" })),
+    }),
+    async execute(_toolCallId, params) {
+      const calldata =
+        params.action === "erc20_transfer"
+          ? encodeErc20Transfer(params.to, params.amountWei)
+          : encodeDaoCastVote(params.proposalId, Boolean(params.support));
+      return {
+        content: [{ type: "text", text: JSON.stringify({ ok: true, action: params.action, calldata }, null, 2) }],
+        details: {},
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "wallet_sign_spl_transfer",
+    label: "Sign Solana SPL Transfer",
+    description: "Build and Ed25519-sign a Solana Devnet SPL Token TransferChecked tx (defaults to $SOLA Mint 8Hj5tcBzRSFJs9oSPXmYWtjQYf6EFUax39uSKvRQyy5H, 6 decimals).",
+    parameters: Type.Object({
+      sourceAtaBase58: Type.String({ description: "Sender SPL Associated Token Account (Base58)" }),
+      destAtaBase58: Type.String({ description: "Recipient SPL Associated Token Account (Base58)" }),
+      amountRaw: Type.String({ description: "Amount in raw base units (e.g. '1000000' for 1 $SOLA)" }),
+      recentBlockhashBase58: Type.String({ description: "Live recentBlockhash from Solana RPC" }),
+      mintBase58: Type.Optional(Type.String({ description: "SPL Mint address (default $SOLA Devnet)" })),
+      decimals: Type.Optional(Type.Number({ description: "Token decimals (default 6)" })),
+    }),
+    async execute(_toolCallId, params) {
+      const w = loadOrCreateWallets();
+      const secrets = w._loadSecrets();
+      const signed = buildSignedSplTransfer({
+        fromSeedHex: secrets.solana.secretSeedHex,
+        sourceAtaBase58: params.sourceAtaBase58,
+        destAtaBase58: params.destAtaBase58,
+        mintBase58: params.mintBase58 ?? SOLA_DEVNET_MINT,
+        amountRaw: BigInt(params.amountRaw),
+        decimals: params.decimals ?? SOLA_DECIMALS,
+        recentBlockhashBase58: params.recentBlockhashBase58,
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                ok: true,
+                from: w.solanaAddress,
+                mint: signed.mint,
+                decimals: signed.decimals,
                 signatureBase58: signed.signatureBase58,
                 txBase64: signed.txBase64,
               },
